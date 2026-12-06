@@ -33,12 +33,16 @@ function pgcSchedule(time) {
   if (!date.startsWith('2026-12-') || ![1, 2, 3, 4, 5, 6, 11, 12, 13].includes(day)) return [];
   const stage = day === 1 ? '퀄리파잉 스테이지' : day === 6 ? '서바이벌 파이널'
     : day < 6 ? `서바이벌 스테이지 ${day - 1}일차` : `그랜드 파이널 ${day - 10}일차`;
+  const confirmedVideo = {
+    '2026-12-01': 'mFDtbSfoQxY',
+    '2026-12-06': 'TWQi7UZy8wo',
+  }[date];
   const start = Date.parse(date + (day === 13 ? 'T18:00' : 'T20:00') + ':00+09:00');
   return [{
     slug: 'pgc-2026-' + date, game: '배틀그라운드', title: 'PGC 2026 ' + stage,
     starts_at: new Date(start).toISOString(), league: 'PUBG Global Championship 2026',
     kind: 'match', broadcast_group: 'pgc-2026', event_url: pgcUrl, watch_url: pubgLive,
-    streams: day === 1 ? ['https://www.youtube.com/watch?v=mFDtbSfoQxY', pubgLive] : [pubgLive],
+    streams: confirmedVideo ? ['https://www.youtube.com/watch?v=' + confirmedVideo, pubgLive] : [pubgLive],
     broadcast_available: time >= start - 5 * 60_000,
   }];
 }
@@ -109,7 +113,7 @@ export function createTodayMatches(token, fetchMatches = fetch, now = Date.now, 
       koreanFeed = entry;
       entry.request = (async () => {
         try {
-          const response = await fetchChannel(pubgLive, { signal: AbortSignal.timeout(3500) });
+          const response = await fetchChannel(pubgLive, { signal: AbortSignal.timeout(8000) });
           if (!response.ok) return;
           const page = await response.text();
           const json = page.match(/ytInitialPlayerResponse\s*=\s*(\{[^]*?\});\s*<\/script>/)?.[1];
