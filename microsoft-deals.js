@@ -1,9 +1,11 @@
+import snapshot from './microsoft-snapshot.json' with { type: 'json' };
 import { load } from 'cheerio';
 
 const dealsPage = 'https://www.microsoft.com/ko-kr/store/deals/games/pc';
 const catalogSize = 120;
-const pageSize = 50;
-const cacheDuration = 10 * 60 * 1000;
+const cacheDuration = 24 * 60 * 60 * 1000;
+const retryInterval = 10 * 60 * 1000;
+const maxAge = 7 * cacheDuration;
 let cachedCatalog;
 let pendingCatalog;
 
@@ -25,6 +27,10 @@ async function fetchPage(offset, fetchStore) {
   if (!script) throw new Error('Microsoft Store list data is missing');
 
   const list = JSON.parse(script.replace(/^window\.__List__\s*=\s*/, '').replace(/;$/, ''));
+  return validatePage(list, offset);
+}
+
+function validatePage(list, offset) {
   if (!Array.isArray(list.cards) || !Number.isInteger(list.totalProducts) ||
       Number(list.offset) !== offset || list.error) {
     throw new Error('Invalid Microsoft Store list data');
@@ -38,10 +44,29 @@ async function fetchPage(offset, fetchStore) {
 }
 
 export async function fetchMicrosoftCatalog(fetchStore = fetch) {
-  const deals = new Map();
-  const first = await fetchPage(0, fetchStore);
-  const checkedAt = new Date().toISOString();
+  let first;
+  let firstPageOnly = false;
+  try {
+    first = await fetchPage(0, fetchStore);
+  } catch {
+    const response = await fetchStore('https://gameinfo-client.vercel.app/store-data/microsoft', {
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new Error('Microsoft catalog fallback unavailable');
+    first = validatePage(await response.json(), 0);
+    firstPageOnly = true;
+  }
+  const pages = [first];
+  if (!firstPageOnly && first.cards.length) {
+    const offsets = [50, 100, 150].filter(offset => offset < first.totalProducts);
+    const results = await Promise.allSettled(offsets.map(offset => fetchPage(offset, fetchStore)));
+    for (const result of results) if (result.status === 'fulfilled') pages.push(result.value);
+  }
+  return parseDeals(pages, first.checkedAt || new Date().toISOString());
+}
 
+function parseDeals(pages, checkedAt) {
+  const deals = new Map();
   function addCards(cards) {
     for (const card of cards) {
       const originalPrice = readWon(card.price?.originalPrice);
@@ -70,17 +95,10 @@ export async function fetchMicrosoftCatalog(fetchStore = fetch) {
     }
   }
 
-  addCards(first.cards);
-  const maxOffset = Math.min(first.totalProducts, pageSize * 8);
-  for (let start = pageSize; start < maxOffset && deals.size < catalogSize; start += pageSize * 3) {
-    const offsets = [start, start + pageSize, start + pageSize * 2].filter((offset) => offset < maxOffset);
-    const pages = await Promise.all(offsets.map((offset) => fetchPage(offset, fetchStore)));
-    for (const page of pages) {
-      addCards(page.cards);
-      if (deals.size === catalogSize) break;
-    }
+  for (const page of pages) {
+    addCards(page.cards);
+    if (deals.size === catalogSize) break;
   }
-
   return [...deals.values()];
 }
 
@@ -88,7 +106,17 @@ export async function getMicrosoftDeals() {
   if (cachedCatalog && Date.now() < cachedCatalog.expiresAt) return cachedCatalog.deals;
 
   pendingCatalog ??= fetchMicrosoftCatalog().then((deals) => {
-    cachedCatalog = { deals, expiresAt: Date.now() + cacheDuration };
+    cachedCatalog = { deals, checkedAt: Date.now(), expiresAt: Date.now() + cacheDuration };
+    return deals;
+  }).catch(error => {
+    const checkedAt = cachedCatalog?.checkedAt ?? Date.parse(snapshot.checkedAt);
+    const fallbackUntil = checkedAt + maxAge;
+    if (Date.now() >= fallbackUntil) throw error;
+    const previous = cachedCatalog?.deals ?? parseDeals([snapshot], snapshot.checkedAt);
+    const deals = previous.map(deal => ({
+      ...deal, previous_check: true, fallback_until: new Date(fallbackUntil).toISOString(),
+    }));
+    cachedCatalog = { deals, checkedAt, expiresAt: Math.min(fallbackUntil, Date.now() + retryInterval) };
     return deals;
   }).finally(() => {
     pendingCatalog = undefined;
