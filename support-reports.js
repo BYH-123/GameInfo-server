@@ -25,6 +25,11 @@ export function mountReports(app, pool, getSession) {
       from game_auth.support_reports r left join game_auth."user" u on u.id=r.reporter_id where ($1::bigint is null or r.id<$1) order by r.id desc limit 31`,[before]);
     res.json({reports:rows.slice(0,30), more:rows.length>30});
   });
+  app.delete('/api/admin/reports/:id', async (req,res) => {
+    if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
+    const result = await pool.query('delete from game_auth.support_reports where id=$1',[req.params.id]);
+    res.sendStatus(result.rowCount ? 204 : 404);
+  });
   app.patch('/api/admin/reports/:id',express.json({limit:'1kb'}),async (req,res) => {
     const status = req.body?.status;
     if (!['open','working','done'].includes(status) || !/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
